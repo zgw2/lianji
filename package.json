@@ -1,0 +1,11 @@
+{
+  "name": "lianji",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "练记 · 本地优先的力量训练日志（训记核心功能的 Web 复刻）",
+  "scripts": {
+    "serve": "python3 -m http.server 8123",
+    "test": "node --test tests/logic.test.mjs"
+  }
+}
