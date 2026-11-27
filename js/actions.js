@@ -1,5 +1,5 @@
 // 业务动作：开始训练、完成、复制、删除、选日期 —— 视图层共用
-import { S, saveWorkout, removeWorkout } from './repo.js';
+import { S, saveWorkout, removeWorkout, saveSnapshot } from './repo.js';
 import { templateToWorkout } from './logic.js';
 import { uid, todayStr, addDays } from './util.js';
 import { go, refresh } from './router.js';
@@ -57,6 +57,7 @@ export async function finishWorkout(w) {
   w.endedAt = w.endedAt || Date.now();
   for (const it of w.items) for (const s of it.sets) if (Number(s.reps) > 0) s.done = true;
   await saveWorkout(w);
+  saveSnapshot('训练完成');   // 自动备份，失败也不影响主流程
   refresh();
 }
 

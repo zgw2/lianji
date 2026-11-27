@@ -1,9 +1,13 @@
 // 我的：设置 / 数据备份 / 关于
-import { h } from '../util.js';
-import { S, saveSettings, exportData, importData, wipeAll } from '../repo.js';
+import { h, fmtVol } from '../util.js';
+import {
+  S, saveSettings, exportData, importData, wipeAll,
+  saveSnapshot, listSnapshots, restoreSnapshot, deleteSnapshot,
+} from '../repo.js';
 import { go, refresh } from '../router.js';
 import { icon, sheet, actionSheet, promptSheet, toast, confirmSheet } from '../ui.js';
 import { requestPersist } from '../idb.js';
+import { APP_VERSION, DATA_VERSION } from '../schema.js';
 
 export default function meView() {
   const page = h('div', { class: 'page' });
@@ -43,6 +47,7 @@ export default function meView() {
     h('div', { class: 'card', style: { padding: '2px 14px' } },
       row('导出备份（JSON）', lastExportText(), () => doExport()),
       row('导入备份', '', () => doImport()),
+      row('本地快照', '自动 / 手动', () => snapshotsSheet()),
       row('载入示例数据', '看看长什么样', async () => {
         const ok = await confirmSheet({ title: '载入示例数据？', message: '会写入 3 个模版和 3 周训练记录，方便先体验。之后可以在「清空所有数据」里删掉。' });
         if (!ok) return;
@@ -57,7 +62,7 @@ export default function meView() {
           class: 'btn small danger', style: { background: '#FEE4E2' },
           onclick: async () => {
             const ok = await confirmSheet({ title: '清空所有数据？', message: '训练记录、模版、自建动作都会被删除，且无法恢复。建议先导出备份。', okText: '清空', danger: true });
-            if (ok) { await wipeAll(); toast('已清空'); go('/home'); }
+            if (ok) { await saveSnapshot('清空之前'); await wipeAll(); toast('已清空（可在快照里找回）'); go('/home'); }
           },
         }, '清空')))));
 
@@ -70,7 +75,8 @@ export default function meView() {
         const ok = await requestPersist();
         toast(ok ? '已申请持久化存储，浏览器不会自动清理' : '浏览器未授予持久化，建议定期导出备份');
       }),
-      row('版本', '1.1.0', () => aboutSheet()),
+      row('检查更新', 'v' + APP_VERSION, () => doCheckUpdate()),
+      row('版本与说明', 'v' + APP_VERSION, () => aboutSheet()),
       h('div', { class: 'me-row' },
         h('span', { class: 'k small', style: { color: 'var(--sub)' } }, '动作库名称参考公开的训记动作表；人体肌群图形来自 react-body-highlighter (MIT)。本应用与训记官方无关。')))));
 
@@ -141,6 +147,7 @@ function doImport() {
         { label: '覆盖导入（先清空现有训练和模版）', value: 'overwrite', danger: true },
       ]);
       if (!mode) return;
+      await saveSnapshot('导入之前');
       const res = await importData(obj, { merge: mode === 'merge' });
       toast(`已导入 ${res.workouts} 次训练、${res.templates} 个模版`);
       refresh();
@@ -153,9 +160,64 @@ function doImport() {
   input.click();
 }
 
+async function doCheckUpdate() {
+  const btnMsg = toast('正在检查…', 1200);
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration();
+    if (reg) await reg.update();
+  } catch (e) { /* ignore */ }
+  const { checkUpdate } = await import('../app.js');
+  const found = await checkUpdate({ silent: false });
+  if (!found) toast(`已是最新版本 v${APP_VERSION}`);
+}
+
+function fmtAt(ts) {
+  const d = new Date(ts);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getMonth() + 1}月${d.getDate()}日 ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+async function snapshotsSheet() {
+  const list = await listSnapshots();
+  const body = h('div', null,
+    h('div', { class: 'small muted', style: { lineHeight: '1.75', marginBottom: '10px' } },
+      '每次完成训练会自动留一份快照，保留最近 3 份，只存在本机。误删/误改可以从这里还原。'),
+    list.length
+      ? h('div', null, ...list.map((snap) => h('div', { class: 'me-row' },
+        h('div', { class: 'grow' },
+          h('div', { style: { fontSize: '14px' } }, fmtAt(snap.at)),
+          h('div', { class: 'small muted' }, `${snap.reason} · v${snap.version} · ${Math.round(snap.bytes / 1024)}KB · ${(snap.data.workouts || []).length} 次训练`)),
+        h('button', {
+          class: 'btn small', style: { background: 'var(--primary-weak)', color: 'var(--primary)' },
+          onclick: async () => {
+            const ok = await confirmSheet({
+              title: '还原到这份快照？',
+              message: `会用 ${fmtAt(snap.at)} 的数据覆盖当前训练和模版（自建动作会合并）。当前状态会先自动存一份。`,
+              okText: '还原',
+            });
+            if (!ok) return;
+            await saveSnapshot('还原之前');
+            try {
+              await restoreSnapshot(snap.at);
+              toast('已还原');
+              s.close();
+              go('/home');
+            } catch (e) { toast('还原失败：' + e.message); }
+          },
+        }, '还原'))))
+      : h('div', { class: 'empty' }, '还没有快照，完成一次训练就有了'),
+    h('div', { class: 'sheet-actions' },
+      h('button', {
+        class: 'btn ghost',
+        onclick: async () => { await saveSnapshot('手动'); toast('已备份一份'); s.close(); snapshotsSheet(); },
+      }, '现在备份一份'),
+      h('button', { class: 'btn primary', onclick: () => s.close() }, '关闭')));
+  const s = sheet({ title: '本地快照', body });
+}
+
 function aboutSheet() {
   const body = h('div', null,
-    h('div', { style: { fontSize: '15px', fontWeight: '700', marginBottom: '8px' } }, '练记 1.1.0'),
+    h('div', { style: { fontSize: '15px', fontWeight: '700', marginBottom: '8px' } }, `练记 ${APP_VERSION}`),
     h('div', { class: 'small muted', style: { lineHeight: '1.9' } },
       '本地优先的力量训练日志，复刻训记的训练记录 / 计划模版 / 历史 / 统计四个模块。\n\n' +
       '· 技术：原生 ES Modules + IndexedDB，无后端、无依赖、无埋点\n' +

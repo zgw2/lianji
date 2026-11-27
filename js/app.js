@@ -3,7 +3,8 @@ import { loadDemo } from './demo.js';
 import { requestPersist } from './idb.js';
 import { setRenderer, currentRoute, go, back } from './router.js';
 import { h } from './util.js';
-import { icon, unlockAudio } from './ui.js';
+import { APP_VERSION } from './schema.js';
+import { icon, toast, unlockAudio } from './ui.js';
 import { runLeave } from './lifecycle.js';
 import { startOrResume } from './actions.js';
 
@@ -131,9 +132,78 @@ async function boot() {
   render();
   setupEdgeSwipe();
   registerSW();
+  setTimeout(() => { lastCheck = Date.now(); checkUpdate({ silent: true }); }, 3000);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && Date.now() - lastCheck > 10 * 60 * 1000) {
+      lastCheck = Date.now();
+      checkUpdate({ silent: true });
+    }
+  });
   // 首次解锁音频（iOS 需用户手势）
   document.addEventListener('touchstart', () => unlockAudio(), { once: true });
   document.addEventListener('click', () => unlockAudio(), { once: true });
+}
+
+// ---------- 版本检查 ----------
+let lastCheck = 0;
+export async function checkUpdate({ silent = true } = {}) {
+  if (!location.protocol.startsWith('http')) return false;
+  try {
+    const res = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' });
+    if (!res.ok) return false;
+    const remote = await res.json();
+    if (remote.version && isNewer(remote.version, APP_VERSION)) {
+      showUpdateBar(remote.version);
+      return true;
+    }
+    if (!silent) toast(`已是最新版本 v${APP_VERSION}`);
+    return false;
+  } catch (e) {
+    console.warn('[checkUpdate] 失败:', e);
+    if (!silent) toast('检查更新失败（离线或网络不通）');
+    return false;
+  }
+}
+
+function isNewer(a, b) {
+  const pa = String(a).split('.').map(Number);
+  const pb = String(b).split('.').map(Number);
+  for (let i = 0; i < 3; i++) {
+    const x = pa[i] || 0, y = pb[i] || 0;
+    if (x > y) return true;
+    if (x < y) return false;
+  }
+  return false;
+}
+
+function showUpdateBar(v) {
+  if (document.getElementById('update-bar')) return;
+  const bar = h('div', {
+    id: 'update-bar',
+    style: {
+      position: 'fixed', top: 0, left: 0, right: 0, zIndex: 90,
+      display: 'flex', alignItems: 'center', gap: '8px',
+      padding: 'calc(8px + var(--safe-t)) 14px 10px',
+      background: 'var(--primary)', color: '#fff', fontSize: '14px',
+      boxShadow: '0 4px 14px rgba(46,124,246,.3)',
+    },
+  },
+    h('span', { class: 'grow' }, `发现新版本 v${v}`),
+    h('button', {
+      class: 'btn small', style: { background: '#fff', color: 'var(--primary)', height: '30px' },
+      onclick: async () => {
+        try {
+          const reg = await navigator.serviceWorker?.getRegistration();
+          if (reg) await reg.update();
+        } catch (e) { /* ignore */ }
+        location.reload();
+      },
+    }, '立即更新'),
+    h('button', {
+      class: 'nav-btn', style: { color: 'rgba(255,255,255,.85)' },
+      onclick: () => bar.remove(), 'aria-label': '关闭',
+    }, icon('close', 16)));
+  document.body.append(bar);
 }
 
 // 从左边缘向右滑 = 返回（子页面才行，模拟 iOS 手势）

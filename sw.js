@@ -1,5 +1,5 @@
 // Service Worker：离线可用的应用外壳缓存
-const CACHE = 'lianji-v3';
+const CACHE = 'lianji-v4';
 const ASSETS = [
   './',
   './index.html',
@@ -11,6 +11,7 @@ const ASSETS = [
   './js/router.js',
   './js/repo.js',
   './js/logic.js',
+  './js/schema.js',
   './js/actions.js',
   './js/picker.js',
   './js/lifecycle.js',

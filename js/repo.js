@@ -1,6 +1,7 @@
 // 应用状态 + 持久化（IndexedDB）。所有视图通过这里读写数据。
 import { dbGetAll, dbPut, dbPutMany, dbDel, dbGetKV, dbSetKV, dbClear } from './idb.js';
 import { uid } from './util.js';
+import { APP_VERSION, DATA_VERSION, DATA_MIGRATIONS } from './schema.js';
 
 export const S = {
   ready: false,
@@ -26,7 +27,42 @@ export async function loadAll() {
   S.settings = Object.assign({}, DEFAULT_SETTINGS, settings || {});
   S.schedule = schedule || {};
   rebuildIndex();
+  await migrateData();
   S.ready = true;
+}
+
+/** 数据（JSON 结构）迁移：只在 DATA_VERSION 提升后才会真正做事 */
+async function migrateData() {
+  const stored = Number(await dbGetKV('schemaVersion', 0)) || 0;
+  if (stored === DATA_VERSION) return;
+  if (stored > DATA_VERSION) {
+    console.warn(`数据版本(${stored})比当前代码(${DATA_VERSION})新，可能来自更新的版本，跳过迁移`);
+    return;
+  }
+  let state = {
+    workouts: S.workouts, templates: S.templates, exercises: S.exercises,
+    schedule: S.schedule, settings: S.settings,
+  };
+  for (let v = stored + 1; v <= DATA_VERSION; v++) {
+    const fn = DATA_MIGRATIONS[v];
+    if (typeof fn === 'function') {
+      try {
+        state = (await fn(state)) || state;
+        console.info(`数据迁移完成 → v${v}`);
+      } catch (e) { console.error(`数据迁移失败 v${v}`, e); }
+    }
+  }
+  S.workouts = state.workouts; S.templates = state.templates;
+  S.exercises = state.exercises; S.schedule = state.schedule; S.settings = state.settings;
+  rebuildIndex();
+  await Promise.all([
+    dbPutMany('workouts', S.workouts),
+    dbPutMany('templates', S.templates),
+    dbClear('exercises').then(() => dbPutMany('exercises', S.exercises)),
+    saveSchedule(),
+    saveSettings({}),
+  ]);
+  await dbSetKV('schemaVersion', DATA_VERSION);
 }
 
 export function rebuildIndex() {
@@ -156,6 +192,47 @@ export async function importData(obj, { merge = true } = {}) {
     templates: (obj.templates || []).length,
     workouts: (obj.workouts || []).length,
   };
+}
+
+/* ---------------- 本地快照（自动备份） ---------------- */
+const SNAP_PREFIX = 'snap:';
+
+export async function saveSnapshot(reason = '自动') {
+  try {
+    const data = exportData();
+    const at = Date.now();
+    const bytes = JSON.stringify(data).length;
+    await dbPut('kv', { key: SNAP_PREFIX + at, value: { at, reason, version: APP_VERSION, bytes, data } });
+    await pruneSnapshots(3);
+    return at;
+  } catch (e) {
+    console.warn('快照失败', e);
+    return null;
+  }
+}
+
+export async function listSnapshots() {
+  const all = await dbGetAll('kv');
+  return all.filter((r) => r.key.startsWith(SNAP_PREFIX))
+    .map((r) => r.value)
+    .sort((a, b) => b.at - a.at);
+}
+
+export async function pruneSnapshots(keep = 3) {
+  const all = await dbGetAll('kv');
+  const snaps = all.filter((r) => r.key.startsWith(SNAP_PREFIX)).sort((a, b) => b.value.at - a.value.at);
+  for (const s of snaps.slice(keep)) await dbDel('kv', SNAP_PREFIX + s.value.at);
+}
+
+export async function restoreSnapshot(at) {
+  const rec = await dbGetKV(SNAP_PREFIX + at, null);
+  if (!rec) throw new Error('快照不存在');
+  await importData(rec.data, { merge: false });
+  return rec;
+}
+
+export async function deleteSnapshot(at) {
+  await dbDel('kv', SNAP_PREFIX + at);
 }
 
 export async function wipeAll() {

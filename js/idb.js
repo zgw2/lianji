@@ -1,19 +1,34 @@
-// 极简 IndexedDB 封装：4 个对象仓库 + kv
+// 极简 IndexedDB 封装：3 个对象仓库 + kv
+import { IDB_VER, IDB_MIGRATIONS } from './schema.js';
+
 const DB_NAME = 'lianji';
-const DB_VER = 1;
 const STORES = ['exercises', 'templates', 'workouts', 'kv'];
 let dbp = null;
 
 export function openDB() {
   if (dbp) return dbp;
   dbp = new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VER);
-    req.onupgradeneeded = () => {
+    const req = indexedDB.open(DB_NAME, IDB_VER);
+    req.onupgradeneeded = (ev) => {
       const db = req.result;
-      for (const s of STORES) if (!db.objectStoreNames.contains(s)) db.createObjectStore(s, { keyPath: s === 'kv' ? 'key' : 'id' });
+      const oldVersion = ev.oldVersion || 0;
+      // 首次创建：所有表都建出来
+      for (const s of STORES) {
+        if (!db.objectStoreNames.contains(s)) {
+          db.createObjectStore(s, { keyPath: s === 'kv' ? 'key' : 'id' });
+        }
+      }
+      // 后续版本迁移：oldVersion+1 → IDB_VER 依次执行
+      for (let v = oldVersion + 1; v <= IDB_VER; v++) {
+        const fn = IDB_MIGRATIONS[v];
+        if (typeof fn === 'function') {
+          try { fn(db, req.transaction); } catch (e) { console.error('IndexedDB 迁移失败 v' + v, e); }
+        }
+      }
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
+    req.onblocked = () => reject(new Error('数据库被其他标签页占用，请关闭后重试'));
   });
   return dbp;
 }

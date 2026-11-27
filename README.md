@@ -94,6 +94,21 @@ python3 tools/serve.py 8123     # 带 no-store，改完代码刷新就生效；�
 
 ---
 
+## 怎么迭代（更新代码不丢数据）
+
+数据在浏览器的 **IndexedDB**，代码是静态文件，两者互不影响。只要**地址（origin）不变**，更新代码不会动数据。
+
+1. 改代码 → 改 `js/schema.js` 里的 `APP_VERSION` + 根目录 `version.json`（版本号必须同步）
+2. 跑 `node --test tests/logic.test.mjs`，浏览器里点一遍
+3. `git push`（Pages 会自动重新构建）
+4. 手机上联网打开时：Service Worker 网络优先，自动拿新文件；发现新版本会在顶部弹「发现新版本 · 立即更新」
+
+**三条硬规则**
+
+- **地址不能换**：换域名/端口 = 换数据库（数据看着像"没了"）。确定一个地址就一直用它
+- **结构变了要迁移**：加表/索引 → 改 `schema.js` 的 `IDB_VER` 并在 `IDB_MIGRATIONS` 写迁移；改字段语义 → 改 `DATA_VERSION` 并在 `DATA_MIGRATIONS` 写转换。启动时会自动执行
+- **大改前先备份**：导出 JSON 是底线，另外训练完成后会自动留本地快照（最近 3 份，可在「我的 → 本地快照」还原）
+
 ## 数据与隐私
 
 - 所有数据存在浏览器的 **IndexedDB**（库名 `lianji`，四个表：`exercises` / `templates` / `workouts` / `kv`）
